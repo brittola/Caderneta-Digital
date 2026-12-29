@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {State,Row,Kind,rooms,types,blank,result} from "./academic";
+import {State,Row,Kind,rooms,types,blank,result} from "@caderneta/shared";
 const id=z.string().uuid(), ids=z.array(id).max(500), name=z.string().trim().min(1).max(150), str=z.string().max(4000), date=z.string().date(), room=z.string().refine(v=>rooms.includes(v)),email=z.string().trim().email().max(254).toLowerCase();
 const contact=z.object({name,email:z.union([email,z.literal("")]),phone:z.string().max(30).regex(/^[0-9 ()+.\-]*$/)});
 const mark=z.number().finite().min(0).max(10).refine(v=>Math.abs(Math.round(v*100)-v*100)<1e-7);

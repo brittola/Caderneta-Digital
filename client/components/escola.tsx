@@ -4,8 +4,9 @@ import {Purpose,History as NoteHistory,Alerts,Compose} from "./observations";
 import StudentDialog,{StudentName} from "./student-dialog";
 import React,{useEffect,useMemo,useRef,useState} from "react";
 import {LayoutDashboard,BookOpen,Users,CalendarDays,ClipboardCheck,GraduationCap,TrendingUp,NotebookPen,FileBarChart,Settings,Plus,ChevronLeft,ChevronRight,Search,Menu,X,Check,AlertTriangle,Cloud,CloudOff,School,Calendar,ArrowUpRight,MoreHorizontal,Trash2,Pencil,Download,Printer,Clock,LogOut,Upload,History,CheckCircle2,Info,PanelLeftClose} from "lucide-react";
-import {LockKeyhole,RefreshCw,UserRoundCog,Phone,Mail,MessageCircle,Copy,ContactRound,Library,ShieldCheck} from "lucide-react";
-import {blank,school,rooms,roles,terms,slots,result,frequency,format as fnum,shortDate as fmtDate,State,Kind,Row} from "./academic";
+import {LockKeyhole,RefreshCw,UserRoundCog,Phone,Mail,MessageCircle,Copy,KeyRound,ContactRound,Library,ShieldCheck} from "lucide-react";
+import {blank,school,rooms,roles,terms,slots,result,frequency,format as fnum,shortDate as fmtDate,State,Kind,Row} from "@caderneta/shared";
+import {createInvite,signOut} from "@/lib/session";
 import Caderneta from "./caderneta";
 type Status="P"|"F"|"FJ"|"A";
 const uid=()=>crypto.randomUUID();
@@ -41,7 +42,7 @@ function Field({label,children,wide=false}:{label:string,children:React.ReactNod
 function Tag({children,tone="gray"}:{children:React.ReactNode,tone?:string}){return <span className={"tag "+tone}>{children}</span>}
 function Panel({title,children,action,subtitle}:{title:string,children:React.ReactNode,action?:React.ReactNode,subtitle?:string}){return <section className="panel"><div className="panel-head"><div><h2>{title}</h2>{subtitle&&<p>{subtitle}</p>}</div>{action}</div>{children}</section>}
 function Table({headers,children}:{headers:React.ReactNode[],children:React.ReactNode}){return <div className="table-wrap"><table><thead><tr>{headers.map((h,i)=><th key={i}>{h}</th>)}</tr></thead><tbody>{children}</tbody></table></div>}
-function Bulletin({list}:{list:any[]}){return <div className="bulletin"><div className="panel-head"><div className="opcao-heading"><img className="opcao-mark" src="/opcao-marca.jpg" alt="Colégio e Curso Opção" width="94" height="66"/><div><p>{school} · 2027</p><h1>Boletim de notas</h1></div></div><a href="/signout-with-chatgpt?return_to=%2F" target="_top" className="btn secondary">Sair</a></div>{!list.length&&<p>Não há matrícula ativa vinculada a esta conta.</p>}{list.map((s,i)=><Panel key={i} title={s.name} subtitle={s.room}>{s.subjects.map((c:any,j:number)=><div key={j} className="block"><h3>{c.subject}</h3><Table headers={["Bimestre",...slots,"Média","Rec.","Média final"]}>{c.periods.map((p:any,k:number)=><tr key={k}><td>{k+1}º</td>{p.av.map((n:any,i:number)=><td key={i}>{fnum(n)}</td>)}<td>{fnum(p.avg)}</td><td>{fnum(p.rec)}</td><td>{fnum(p.final)}</td></tr>)}</Table><p>Média anual <b>{fnum(c.annual)}</b> · Recuperação final <b>{fnum(c.exam)}</b></p></div>)}</Panel>)}</div>}
+function Bulletin({list,leave,errors}:{list:any[],leave:()=>void,errors:React.ReactNode}){return <div className="bulletin">{errors}<div className="panel-head"><div className="opcao-heading"><img className="opcao-mark" src="/opcao-marca.jpg" alt="Colégio e Curso Opção" width="94" height="66"/><div><p>{school} · 2027</p><h1>Boletim de notas</h1></div></div><button type="button" onClick={leave} className="btn secondary">Sair</button></div>{!list.length&&<p>Não há matrícula ativa vinculada a esta conta.</p>}{list.map((s,i)=><Panel key={i} title={s.name} subtitle={s.room}>{s.subjects.map((c:any,j:number)=><div key={j} className="block"><h3>{c.subject}</h3><Table headers={["Bimestre",...slots,"Média","Rec.","Média final"]}>{c.periods.map((p:any,k:number)=><tr key={k}><td>{k+1}º</td>{p.av.map((n:any,i:number)=><td key={i}>{fnum(n)}</td>)}<td>{fnum(p.avg)}</td><td>{fnum(p.rec)}</td><td>{fnum(p.final)}</td></tr>)}</Table><p>Média anual <b>{fnum(c.annual)}</b> · Recuperação final <b>{fnum(c.exam)}</b></p></div>)}</Panel>)}</div>}
 const courseLabel=(c:Row)=>c.room+" · "+c.subject;
 const statusLabel=(v:Status)=>({P:"Presente",F:"Falta",FJ:"Justificada",A:"Atraso"})[v];
 function Mark({value,onSave,label,disabled}:{value?:number,onSave:(n?:number)=>void,label:string,disabled?:boolean}){
@@ -55,7 +56,8 @@ function Mark({value,onSave,label,disabled}:{value?:number,onSave:(n?:number)=>v
  }} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.blur();if(e.key==="Escape"){set(value==null?"":String(value));mark(false);e.currentTarget.setCustomValidity("")}}}/>;
 }
 type Draft={type:Kind,value:Row};
-export default function Escola({name}:{name:string}){
+export default function Escola({name,onExpire}:{name:string,onExpire:()=>void}){
+ const [invites,setInvites]=useState<Record<string,string>>({}),[inviting,setInviting]=useState("");
  const [compose,writeTo]=useState<Row|null>(null),[stale,setStale]=useState(false);
  const [recordId,openRecord]=useState(""),[inbox,setInbox]=useState(false);
  const [studentId,showStudent]=useState("");
@@ -67,7 +69,8 @@ export default function Escola({name}:{name:string}){
  if(dirty.current)return;
  const seq=++loadId.current;
  try{const r=await fetch("/api/escola",{cache:"no-store"});const j:any=await r.json();if(seq!==loadId.current||dirty.current)return;
- if(!r.ok){if(r.status===403||r.status===401){setRole("");setBulletins(null);setModal(null);ref.current=blank();setData(ref.current)}throw Error(j.error)}
+ if(r.status===401)return onExpire();
+ if(!r.ok){if(r.status===403){setRole("");setBulletins(null);setModal(null);ref.current=blank();setData(ref.current)}throw Error(j.error)}
  setRole(j.role);setStale(false);setErr("");setBulletins(j.bulletins||null);
  if(j.data){ref.current=j.data;setData(j.data);refreshFields(n=>n+1)}
  }catch(e:any){setErr(e.message||"Falha de conexão.")}}
@@ -176,9 +179,10 @@ export default function Escola({name}:{name:string}){
   setErr("");setQuery("");
   if(value.purpose==="family")writeTo(value);
  }
+ if(type==="members")setInvites(v=>({...v,[value.id]:""}));
  if(type==="classes"){setSelected(value.id);setRoom(value.room)}
  if(type==="students")setRoom(value.room);
- setModal(null);tell(type==="notes"&&["coord","urgent"].includes(value.purpose)?"Observação salva e encaminhada à coordenação.":type==="members"?"Permissões salvas. Confira também o convite no Sites.":"Registro salvo.");
+ setModal(null);tell(type==="notes"&&["coord","urgent"].includes(value.purpose)?"Observação salva e encaminhada à coordenação.":type==="members"?"Permissões salvas. Em um novo acesso, gere o link para a pessoa criar a senha.":"Registro salvo.");
  }wait(false)}
  const classSelect=()=> <select aria-label="Diário" value={selected} onChange={e=>{setSelected(e.target.value);setQuery("")}}>{!groups.length&&<option value="">Sem diários</option>}{groups.map(c=><option key={c.id} value={c.id}>{courseLabel(c)}</option>)}</select>;
  const roomSelect=<select aria-label="Sala" value={room} onChange={e=>{setRoom(e.target.value);setQuery("")}}>{available.map(r=><option key={r}>{r}</option>)}</select>;
@@ -193,9 +197,10 @@ export default function Escola({name}:{name:string}){
  const alerts=atRisk.filter(x=>x.f!=null&&x.f<schoolSettings.minAttendance+5);
  const upcoming=[...data.evaluations,...data.events].filter(x=>x.date>=today()).sort((a,b)=>a.date.localeCompare(b.date));
  const errors=error&&<div className="alert error" role="alert"><AlertTriangle size={19}/><div>{error}</div><button type="button" className="btn" onClick={()=>{setErr("");load()}}>Atualizar</button></div>;
- const logout=<a className="btn secondary" href="/signout-with-chatgpt?return_to=%2F" target="_top"><LogOut size={16}/>Sair</a>;
+ const leave=async()=>{try{await queue.current;await signOut()}catch(e){setErr((e as Error).message)}};
+ const logout=<button type="button" className="btn secondary" disabled={!!busy} onClick={leave}><LogOut size={16}/>Sair</button>;
  if(!role)return <main className="login"><img className="opcao-welcome" src="/opcao.webp" alt="Colégio e Curso Opção" width="132" height="132"/><h2>Caderneta Escolar Digital</h2>{errors||<p>Abrindo caderneta…</p>}{error&&logout}</main>;
- if(bulletins)return <Bulletin list={bulletins}/>;
+ if(bulletins)return <Bulletin list={bulletins} leave={leave} errors={errors}/>;
  if(legacy&&admin)return <><div className="legacy"><button className="btn primary" onClick={()=>oldView(false)}>Voltar ao colégio</button></div><Caderneta name={name}/></>;
  const reportList=["Boletim de notas","Frequência mensal","Faltas individuais","Recuperação","Desempenho da turma","Histórico de observações","Risco acadêmico"];
  const within=(x:Row)=>(!start||x.date>=start)&&(!end||x.date<=end);
@@ -221,7 +226,14 @@ export default function Escola({name}:{name:string}){
  const primary=(label:string,action:()=>void)=><button className="btn primary" onClick={action}><Plus size={17}/>{label}</button>;
  const openGroup=(c:Row,p:string)=>{setSelected(c.id);setRoom(c.room);nav(p)};
  const contactLinks=(p:any)=><div className="row-actions">{p.email&&<a href={"mailto:"+p.email} title="E-mail" className="icon-btn"><Mail size={18}/></a>}{p.phone&&<><a href={"tel:"+p.phone.replace(/[^+0-9]/g,"")} title="Ligar" className="icon-btn"><Phone size={17}/></a><a href={chat(p.phone)} target="_blank" rel="noreferrer" title="Abrir WhatsApp" className="icon-btn"><MessageCircle size={18}/></a></>}</div>;
- const message="Você recebeu um convite para a Caderneta Escolar Digital do Colégio e Curso Opção. Entre com a conta ChatGPT autorizada pela escola em " + (typeof window==="undefined"?"":window.location.origin+"/");
+ async function invite(m:Row){
+  setInviting(m.id);setErr("");
+  try{
+   const {token}=await createInvite(m.id),origin=window.location.origin;
+   const text="Use este link para criar sua senha da Caderneta Escolar Digital do Colégio e Curso Opção: "+origin+"/ativar#"+token+"\n\nO link vale por 7 dias e só funciona uma vez. Depois, entre em "+origin+" com o e-mail "+m.email+".";
+   setInvites(v=>({...v,[m.id]:text}));tell("Link gerado. Escolha como enviar.")
+  }catch(e){setErr((e as Error).message)}finally{setInviting("")}
+ }
  const dayView=page==="Calendário Escolar",gradeView=page==="Notas e Avaliações",recovery=page==="Recuperação",annual=term===5;
  const countMine=groups.filter(c=>c.mine).length;
  const courseList=groups.filter(c=>(!admin||!mine||c.mine)&&clean(courseLabel(c)).includes(clean(query)));
@@ -232,7 +244,7 @@ export default function Escola({name}:{name:string}){
   if(!response.ok||!Array.isArray(payload?.contacts))throw new Error(payload?.error||"Não foi possível consultar os contatos.");
   return payload.contacts;
  };
- const academic={data,role,demo:false,busy:!!busy,error,save:async(kind:Kind,row:Row,del=false)=>{
+ const academic={data,role,busy:!!busy,error,save:async(kind:Kind,row:Row,del=false)=>{
   setErr("");
   const ok=await send(kind,()=>row,del);
   if(ok)tell(del?"Registro excluído.":"Salvo com sucesso.");
@@ -294,20 +306,20 @@ export default function Escola({name}:{name:string}){
  </div></Panel>
  <Panel title={report} action={<div className="report-actions"><button className="btn secondary" onClick={()=>exportExcel(heads,lines)}>Excel</button><button className="btn secondary" onClick={()=>download("relatorio.csv","\uFEFF"+[heads,...lines].map(r=>r.map(csvSafe).join(";")).join("\r\n"),"text/csv;charset=utf-8")}>CSV</button><button className="btn primary" onClick={()=>window.print()}><Printer size={16}/>Imprimir / PDF</button></div>}>{lines.length?<div id="print-report"><div className="print-header opcao-heading"><img className="opcao-mark" src="/opcao-marca.jpg" alt="Colégio e Curso Opção" width="94" height="66"/><div><h1>{school}</h1><h2>{report} · 2027</h2></div></div><Table headers={heads}>{lines.map((line,i)=><tr key={i}>{line.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</Table></div>:<Empty heading="Sem registros" body="Confira os filtros selecionados."/>}</Panel></>}
  {admin&&page==="Acessos"&&<>
- <Panel title="Convites e permissões"><div className="block instructions"><p><b>1. Cadastre o perfil</b> em Novo acesso com o e-mail da conta ChatGPT. Selecione as disciplinas do professor ou os alunos vinculados ao boletim.</p><p><b>2. Autorize esse mesmo e-mail</b> em Sites → Compartilhar → Somente convidados. Escolha o acesso de visitante. A autorização do Sites é necessária mesmo para convites pelo WhatsApp.</p><p><b>3. Envie o link</b> pelo canal desejado. Os botões abrem a mensagem para você revisar. Para encerrar o acesso, inative o perfil e remova o convite no Sites.</p></div></Panel>
+ <Panel title="Convites e permissões"><div className="block instructions"><p><b>1. Cadastre o perfil</b> em Novo acesso com o e-mail da pessoa. Selecione as disciplinas do professor ou os alunos vinculados ao boletim.</p><p><b>2. Gere o link de acesso</b> e envie pelo canal desejado. Os botões abrem a mensagem para você revisar. A pessoa cria a própria senha pelo link, que vale por 7 dias e só funciona uma vez.</p><p><b>3. Se alguém esquecer a senha,</b> gere um novo link. O anterior deixa de valer. Para encerrar o acesso, inative o perfil.</p></div></Panel>
  <Panel title="Pessoas autorizadas na caderneta" subtitle="O cadastro de um responsável na ficha do aluno não libera o boletim automaticamente."><div className="settings-actions"><div><strong>{name}</strong><p>Conta proprietária · todos os diários</p></div><Tag tone="blue">Administrador</Tag></div>
- {data.members.map(m=><div key={m.id} className="settings-actions member"><div><strong>{m.name}</strong> <Tag tone={m.active?"green":"gray"}>{m.active?"Ativo":"Inativo"}</Tag><p>{roles[m.role]} · {m.email}</p><p>{m.role==="teacher"?m.classes.map(className).join(", ")||"Sem diário":m.role==="coord"?"Todas as salas":m.students.map(studentName).join(", ")}</p></div><div className="row-actions">{m.active&&<><a className="icon-btn" title="Preparar e-mail" href={"mailto:"+m.email+"?subject=Convite%20para%20a%20caderneta&body="+encodeURIComponent(message)}><Mail size={19}/></a><a className="icon-btn" title="Compartilhar no WhatsApp" href={"https://wa.me/?text="+encodeURIComponent(message)} target="_blank" rel="noreferrer"><MessageCircle size={19}/></a><button className="icon-btn" title="Copiar convite" onClick={async()=>{try{await navigator.clipboard.writeText(message);tell("Convite copiado.")}catch{setErr("Não foi possível copiar o convite.")}}}><Copy size={18}/></button></>}{actions("members",m)}</div></div>)}</Panel></>}
+ {data.members.map(m=><div key={m.id} className="settings-actions member"><div><strong>{m.name}</strong> <Tag tone={m.active?"green":"gray"}>{m.active?"Ativo":"Inativo"}</Tag><p>{roles[m.role]} · {m.email}</p><p>{m.role==="teacher"?m.classes.map(className).join(", ")||"Sem diário":m.role==="coord"?"Todas as salas":m.students.map(studentName).join(", ")}</p></div><div className="row-actions">{m.active&&!invites[m.id]&&<button className="btn secondary" disabled={!!busy||!!inviting} onClick={()=>invite(m)}><KeyRound size={16}/>{inviting===m.id?"Gerando…":"Gerar link"}</button>}{m.active&&invites[m.id]&&<><a className="icon-btn" title="Preparar e-mail" href={"mailto:"+m.email+"?subject=Acesso%20%C3%A0%20caderneta&body="+encodeURIComponent(invites[m.id])}><Mail size={19}/></a><a className="icon-btn" title="Compartilhar no WhatsApp" href={"https://wa.me/?text="+encodeURIComponent(invites[m.id])} target="_blank" rel="noreferrer"><MessageCircle size={19}/></a><button className="icon-btn" title="Copiar convite" onClick={async()=>{try{await navigator.clipboard.writeText(invites[m.id]);tell("Convite copiado.")}catch{setErr("Não foi possível copiar o convite.")}}}><Copy size={18}/></button></>}{actions("members",m)}</div></div>)}</Panel></>}
  {page==="Configurações"&&<>
- <Panel title="Perfil de acesso"><div className="settings-actions"><div><strong>{name}</strong><p>{roles[role]} · {school} · 2027</p></div>{logout}</div><div className="block"><p>A escola usa o e-mail da sua conta ChatGPT para verificar seu acesso e o nome para identificar os registros. Use somente sua própria conta.</p></div></Panel>
+ <Panel title="Perfil de acesso"><div className="settings-actions"><div><strong>{name}</strong><p>{roles[role]} · {school} · 2027</p></div>{logout}</div><div className="block"><p>A escola usa o e-mail da sua conta para verificar seu acesso e o nome para identificar os registros. Use somente sua própria conta.</p></div></Panel>
  <Panel title="Regras do ano letivo" action={admin&&<button className="btn secondary" onClick={()=>edit("settings",{...schoolSettings,id:schoolSettings.id||uid()})}>Editar frequência</button>}><div className="block instructions"><p>4 bimestres · AV1, AV2 e AV3 com pesos iguais · média mínima 6,0.</p><p>Recuperação bimestral abaixo de 6,0. A média anterior e a nota da recuperação têm pesos iguais. A média anual usa os quatro resultados bimestrais. Abaixo de 6,0, a recuperação final fica disponível.</p><p>Frequência mínima de {schoolSettings.minAttendance}%. Atraso conta como presença. Falta justificada conta como {schoolSettings.justified?"presença":"falta"}.</p></div></Panel>
  {manager&&<Panel title="Histórico de alterações" subtitle="Últimos 300 registros da escola." action={<button className="btn secondary" onClick={async()=>{try{const r=await fetch("/api/escola?history=1",{cache:"no-store"});const j:any=await r.json();if(!r.ok)throw Error(j.error);setLogs(j.logs);if(!j.logs.length)tell("Ainda não há alterações.")}catch(e:any){setErr(e.message)}}}>Consultar histórico</button>}><div className="history-list">{logs.map((l,i)=>{const d=JSON.parse(l.detail);const label:any={classes:"Diário",members:"Permissões",scores:"Notas",lessons:"Chamada",evaluations:"Avaliação",events:"Evento",settings:"Configurações",students:"Aluno",notes:"Observação"};return <details key={i}><summary>{label[d.kind]} · {d.action} · {className(l.course)} · {new Date(l.created).toLocaleString("pt-BR")}</summary><p>{l.actor} · {d.studentId?studentName(d.studentId):""} {d.date?fmtDate(d.date):""}</p>{[...new Set([...Object.keys(d.before||{}),...Object.keys(d.after||{})])].filter(k=>d.before?.[k]!==d.after?.[k]).map(k=><p key={k}>{d.kind==="lessons"?studentName(k):k} · {d.before?.[k]??"—"} → {d.after?.[k]??"—"}</p>)}</details>})}</div></Panel>}
  {admin&&<Panel title="Dados da escola"><div className="settings-actions"><div><strong>Backup institucional</strong><p>O arquivo contém notas, cadastros e contatos. Guarde-o com acesso restrito.</p></div><button className="btn secondary" disabled={!!busy} onClick={async()=>{try{const r=await fetch("/api/escola",{cache:"no-store"});const j:any=await r.json();if(j.role!=="owner")throw Error();download("colegio-opcao-2027.json",JSON.stringify({school,year:2027,data:j.data,exportedAt:new Date().toISOString()},null,2),"application/json")}catch{setErr("Não foi possível exportar.")}}}><Download size={16}/>Exportar JSON</button></div><div className="settings-actions"><div><strong>Caderneta pessoal anterior</strong><p>Os lançamentos antigos permanecem em sua área privada, separados dos registros institucionais.</p></div><button className="btn secondary" disabled={!!busy} onClick={()=>oldView(true)}>Abrir área pessoal</button></div></Panel>}</>}
  <footer>{school} · 2027</footer></div></main>
  {compose&&<Compose name={studentName(compose.studentId)} subject={groups.find(c=>c.id===compose.classId)?.subject||"sala de aula"} close={()=>writeTo(null)}
- load={()=>contactsFor(compose.studentId)} simulation={false}/>}
+ load={()=>contactsFor(compose.studentId)}/>}
  {selectedRecord&&<Records ctx={academic} student={selectedRecord} close={()=>openRecord("")}/>}
  {chosenStudent&&<StudentDialog records={manager&&!modal?()=>{showStudent("");openRecord(chosenStudent.id)}:undefined} key={chosenStudent.id} student={chosenStudent} data={data}
- initialClass={selected} close={()=>showStudent("")} simulation={false}
+ initialClass={selected} close={()=>showStudent("")}
  edit={manager&&!modal?()=>{showStudent("");edit("students",chosenStudent)}:undefined}
  loadContacts={contactsFor}/>}
  {modal&&<div className="modal-backdrop"><div className={"modal "+(modal.type==="lessons"?"large":"")} role="dialog" aria-modal="true" aria-label="Cadastro"><div className="modal-head"><div><h2>{({classes:"Diário de disciplina",students:"Ficha do aluno",members:"Permissões de acesso",issuer:"Dados da escola",files:"Certificados",years:"Histórico escolar",plans:"Planejamento",settings:"Frequência",lessons:"Registro de aula e chamada",events:"Evento escolar",notes:"Observação pedagógica",evaluations:"Agendar avaliação",scores:"Notas"})[modal.type]}</h2><p>{modalValue.classId?className(modalValue.classId):school}</p></div><button className="icon-btn" disabled={waiting} aria-label="Fechar" onClick={()=>setModal(null)}><X/></button></div>
@@ -325,7 +337,7 @@ export default function Escola({name}:{name:string}){
  {modalValue.contacts.map((p:any,i:number)=><div className="widebox contact" key={i}>{["name","email","phone"].map((k,j)=><Field key={k} label={["Nome do responsável","E-mail","Telefone com DDD"][j]}><input type={["text","email","tel"][j]} required={!j} value={p[k]} onChange={e=>patch("contacts",modalValue.contacts.map((x:any,n:number)=>i===n?{...x,[k]:e.target.value}:x))}/></Field>)}<button type="button" className="text-btn" onClick={()=>{if(confirm("Remover este contato da ficha? Confira também as permissões do boletim."))patch("contacts",modalValue.contacts.filter((_:any,n:number)=>i!==n))}}>Remover contato</button></div>)}
  <button type="button" className="btn secondary widebox" onClick={()=>patch("contacts",[...modalValue.contacts,{name:"",email:"",phone:""}])}><Plus size={17}/>Adicionar responsável</button></>}
  {modal.type==="members"&&<>
- <Field label="Nome" wide><input required value={modalValue.name} onChange={e=>patch("name",e.target.value)}/></Field><Field label="E-mail da conta ChatGPT" wide><input required type="email" value={modalValue.email} onChange={e=>patch("email",e.target.value)}/></Field>
+ <Field label="Nome" wide><input required value={modalValue.name} onChange={e=>patch("name",e.target.value)}/></Field><Field label="E-mail de acesso" wide><input required type="email" value={modalValue.email} onChange={e=>patch("email",e.target.value)}/></Field>
  <Field label="Perfil"><select value={modalValue.role} onChange={e=>setModal({...modal,value:{...modal.value,role:e.target.value,classes:[],students:[],canContact:false}})}>{["teacher","coord","student","family"].map(x=><option key={x} value={x}>{roles[x]}</option>)}</select></Field>
  <label className="checkline"><input type="checkbox" checked={modalValue.active} onChange={e=>patch("active",e.target.checked)}/>Acesso ativo</label>
  {modalValue.role==="coord"?<p className="widebox">Consulta e edição em todas as salas, inclusive cadastros de alunos e responsáveis.</p>:modalValue.role==="teacher"?<div className="widebox choices"><label className="checkline"><input type="checkbox" checked={modalValue.canContact??false} onChange={e=>patch("canContact",e.target.checked)}/>Consultar contatos dos responsáveis por alunos ativos das turmas autorizadas</label><h3>Diários autorizados · {modalValue.classes.length}</h3>{!groups.length&&<p>Cadastre os diários em Salas e diários para vinculá-los.</p>}{groups.map(c=><label className="checkline" key={c.id}><input type="checkbox" checked={modalValue.classes.includes(c.id)} onChange={()=>patch("classes",toggle(modalValue.classes,c.id))}/>{courseLabel(c)}</label>)}</div>:<div className="widebox choices"><h3>Somente consulta das notas</h3><p>Confirme a identidade e o vínculo antes de autorizar.</p>{students.filter(s=>s.status==="Ativo"||modalValue.students.includes(s.id)).map(s=><label key={s.id} className="checkline"><input type={modalValue.role==="student"?"radio":"checkbox"} name="student" checked={modalValue.students.includes(s.id)} onChange={()=>patch("students",modalValue.role==="student"?[s.id]:toggle(modalValue.students,s.id))}/>{s.name} · {s.room} · {s.registration}</label>)}</div>}

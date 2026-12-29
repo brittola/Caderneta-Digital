@@ -1,11 +1,11 @@
 "use client";
 import React,{useEffect,useRef,useState} from "react";
 import {X,Phone,Mail,MessageCircle,GraduationCap,ClipboardCheck,ChevronRight,UsersRound} from "lucide-react";
-import {Row,State,result,frequency,format,shortDate} from "./academic";
+import {Row,State,result,frequency,format,shortDate} from "@caderneta/shared";
 
 type Contact={name:string,email:string,phone:string};
 type Page="grades"|"attendance"|"contacts";
-type Props={records?:()=>void,student:Row,data:State,initialClass:string,close:()=>void,edit?:()=>void,loadContacts:(id:string)=>Promise<Contact[]>,simulation:boolean};
+type Props={records?:()=>void,student:Row,data:State,initialClass:string,close:()=>void,edit?:()=>void,loadContacts:(id:string)=>Promise<Contact[]>};
 const options=[
  ["contacts","Contatar os pais",UsersRound],
  ["grades","Verificar notas",GraduationCap],
@@ -18,9 +18,9 @@ export function StudentName({student:s,open,avatar=false}:{student:Row,open:()=>
  <strong>{s.name}</strong><ChevronRight aria-hidden="true" size={15}/></button>
 }
 
-function Parents({student,loadContacts,simulation,edit}:Props){
+function Parents({student,loadContacts,edit}:Pick<Props,"student"|"loadContacts"|"edit">){
  const [contacts,setContacts]=useState<Contact[]|null>(student.contacts??null);
- const [error,fail]=useState(""),[retry,refresh]=useState(0),[message,notify]=useState("");
+ const [error,fail]=useState(""),[retry,refresh]=useState(0);
  useEffect(()=>{
   let active=true;
   if(!student.contacts)loadContacts(student.id).then(list=>{if(active)setContacts(list)}).catch(e=>{if(active)fail(e.message)});
@@ -28,11 +28,9 @@ function Parents({student,loadContacts,simulation,edit}:Props){
  },[student.id,retry]);
  if(error)return <div role="alert" className="sp-empty">{error} <button type="button" className="text-btn" onClick={()=>{fail("");refresh(x=>x+1)}}>Consultar novamente</button></div>;
  if(!contacts)return <p role="status">Consultando responsáveis…</p>;
- const action=(name:string,url:string,icon:React.ReactNode)=>simulation?
- <button type="button" onClick={()=>notify("Simulação de "+name+". Nenhum contato foi realizado.")}>{icon}{name}</button>:
+ const action=(name:string,url:string,icon:React.ReactNode)=>
  <a href={url} target={name==="WhatsApp"?"_blank":undefined} rel="noreferrer">{icon}{name}</a>;
  return <div className="sp-parents">
- {simulation&&<p role="status">{message||"Contatos fictícios. As ações abaixo são simuladas."}</p>}
  {contacts.length===0&&<p>Nenhum responsável cadastrado. {!edit&&"Peça à coordenação para atualizar o cadastro."}</p>}
  {contacts.map((p,i)=>{
  const digits=p.phone.replace(/\D/g,"");

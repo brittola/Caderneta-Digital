@@ -1,60 +1,148 @@
-import {env} from "cloudflare:workers";
-import {getChatGPTUser} from "../../chatgpt-auth";
-import {isOwner} from "../../owner";
-import {blank,Kind,Row} from "../../academic";
-import {Denied,identity,scope,validate,studentContacts} from "../../policy";
-export const dynamic="force-dynamic";
-const reply=(v:unknown,s=200)=>Response.json(v,{status:s,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
-async function run(request:Request,write:boolean){
- try{
- const auth=await getChatGPTUser();if(!auth)return reply({error:"Entre com a conta convidada."},401);
- const db=env.DB;if(!db)return reply({error:"Banco indisponível."},503);
- if(write&&(request.headers.get("sec-fetch-site")==="cross-site"||request.headers.get("x-caderneta")!=="1"||!request.headers.get("content-type")?.startsWith("application/json")))return reply({error:"Solicitação inválida."},403);
- const owner=await isOwner(auth.email);
- const change=write?await request.json() as {kind:Kind;row:Row;remove?:boolean}:null;
- for(let attempt=0;attempt<3;attempt++){
- const notesOnly=!write&&new URL(request.url).searchParams.has("observations");
- const dbRows=await db.prepare(notesOnly?
-  "SELECT key,kind,body,version FROM school_entries WHERE kind IN ('members','classes','notes','students')":
-  "SELECT key,kind,body,version FROM school_entries").all<{key:string,kind:Kind,body:string,version:string}>();
- const d=blank();let clock="";
- for(const r of dbRows.results){if(r.key==="clock"){clock=r.version;continue}d[r.kind].push({...JSON.parse(r.body),version:r.version})}
- const u=identity(d,owner,auth.email,auth.displayName);
- if(!write){
- const contactId=new URL(request.url).searchParams.get("contact");
- if(contactId!==null)return reply({contacts:studentContacts(d,u,contactId)});
- const view=scope(d,u);
- if(notesOnly){
-  if(!view.data)throw new Denied("Acesso restrito.",403);
-  const versions=(rows:Row[])=>rows.map(x=>[x.id,x.version]);
-  return reply({role:view.role,notes:view.data.notes,classes:versions(view.data.classes),students:versions(view.data.students)});
- }
- if(!view.data)return reply(view);
- const history=new URL(request.url).searchParams.has("history");
- if(history){
- if(!owner&&u.role!=="coord")throw new Denied("Acesso restrito.",403);
- const logs=await db.prepare("SELECT actor,course,detail,created FROM school_history ORDER BY created DESC LIMIT 300").all();
- return reply({logs:logs.results});
- }
- return reply(view);
- }
- if(!change)throw new Denied("Registro incompleto.");
- const {kind,remove}=change;
- const row=validate(d,u,kind,change.row,!!remove);
- const prior=d[kind].find(x=>x.id===row.id);
- const token=crypto.randomUUID(),key=kind+":"+row.id;
- const guard=" EXISTS(SELECT 1 FROM school_entries WHERE key='clock' AND version=?)";
- const lock=clock?db.prepare("UPDATE school_entries SET version=? WHERE key='clock' AND version=?").bind(token,clock):db.prepare("INSERT OR IGNORE INTO school_entries(key,kind,body,version) VALUES('clock','clock','{}',?)").bind(token);
- const save=remove?db.prepare("DELETE FROM school_entries WHERE key=? AND"+guard).bind(key,token):
- db.prepare("INSERT OR REPLACE INTO school_entries(key,kind,body,version) SELECT ?,?,?,? WHERE"+guard).bind(key,kind,JSON.stringify(row),token,token);
- const statements=[lock,save];
- const detail={kind,stage:row.stage,action:remove?"Exclusão":prior?"Alteração":"Cadastro",id:row.id,studentId:row.studentId,date:row.date,before:prior?.values??prior?.attendance,after:remove?undefined:row.values??row.attendance,waived:remove?undefined:row.waived,previousWaived:prior?.waived,count:row.count,previousCount:prior?.count};
- statements.push(db.prepare("INSERT INTO school_history(id,actor,course,detail,created) SELECT ?,?,?,?,? WHERE"+guard).bind(token,u.name+" · "+u.email,row.classId||"",JSON.stringify(detail),new Date().toISOString(),token));
- const saved=await db.batch(statements);
- if(saved[0].meta.changes)return reply({row:{...row,version:token}});
- }
- return reply({error:"Houve outra alteração. Tente salvar novamente."},409);
- }catch(e){if(e instanceof Denied)return reply({error:e.message},e.status);return reply({error:"Não foi possível concluir a operação. Tente novamente."},500)}
+import { blank, type Kind, type Row } from "@caderneta/shared";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import { Hono, type Context } from "hono";
+import { isOwner } from "../auth/owner";
+import { currentUser } from "../auth/sessions";
+import { db } from "../db";
+import { accounts, schoolEntries, schoolHistory } from "../db/schema";
+import { readJson, reply } from "../http";
+import { Denied, identity, scope, studentContacts, validate } from "../policy";
+
+type Change = { kind: Kind; row: Row; remove?: boolean };
+
+const CLOCK = "clock";
+
+async function readState(kinds?: Kind[]) {
+  const entries = await db
+    .select()
+    .from(schoolEntries)
+    .where(kinds ? inArray(schoolEntries.kind, kinds) : undefined);
+  const state = blank();
+  let clock = "";
+  for (const entry of entries) {
+    if (entry.key === CLOCK) clock = entry.version;
+    else state[entry.kind as Kind].push({ ...JSON.parse(entry.body), version: entry.version });
+  }
+  return { state, clock };
 }
-export function GET(req:Request){return run(req,false)}
-export function PUT(req:Request){return run(req,true)}
+
+async function persist(change: { kind: Kind; row: Row; remove: boolean; prior?: Row }, actor: Row, clock: string) {
+  const { kind, row, remove, prior } = change;
+  const version = crypto.randomUUID();
+  const key = `${kind}:${row.id}`;
+  const detail = {
+    kind,
+    stage: row.stage,
+    action: remove ? "Exclusão" : prior ? "Alteração" : "Cadastro",
+    id: row.id,
+    studentId: row.studentId,
+    date: row.date,
+    before: prior?.values ?? prior?.attendance,
+    after: remove ? undefined : (row.values ?? row.attendance),
+    waived: remove ? undefined : row.waived,
+    previousWaived: prior?.waived,
+    count: row.count,
+    previousCount: prior?.count,
+  };
+  return db.transaction(async (tx) => {
+    const locked = clock
+      ? await tx
+          .update(schoolEntries)
+          .set({ version })
+          .where(and(eq(schoolEntries.key, CLOCK), eq(schoolEntries.version, clock)))
+          .returning({ key: schoolEntries.key })
+      : await tx
+          .insert(schoolEntries)
+          .values({ key: CLOCK, kind: CLOCK, body: "{}", version })
+          .onConflictDoNothing()
+          .returning({ key: schoolEntries.key });
+    if (!locked.length) return null;
+    if (remove) await tx.delete(schoolEntries).where(eq(schoolEntries.key, key));
+    else {
+      const body = JSON.stringify(row);
+      await tx
+        .insert(schoolEntries)
+        .values({ key, kind, body, version })
+        .onConflictDoUpdate({ target: schoolEntries.key, set: { kind, body, version } });
+    }
+    if (kind === "members" && !remove)
+      await tx.update(accounts).set({ name: row.name }).where(eq(accounts.email, row.email));
+    await tx.insert(schoolHistory).values({
+      id: version,
+      actor: `${actor.name} · ${actor.email}`,
+      course: row.classId || "",
+      detail: JSON.stringify(detail),
+      created: new Date().toISOString(),
+    });
+    return version;
+  });
+}
+
+function failure(c: Context, error: unknown) {
+  if (error instanceof Denied) return reply(c, { error: error.message }, error.status);
+  console.error(error);
+  return reply(c, { error: "Não foi possível concluir a operação. Tente novamente." }, 500);
+}
+
+export const escola = new Hono();
+
+escola.get("/", async (c) => {
+  try {
+    const user = await currentUser(c);
+    if (!user) return reply(c, { error: "Sua sessão terminou. Entre novamente." }, 401);
+    const notesOnly = c.req.query("observations") !== undefined;
+    const contactId = c.req.query("contact");
+    const { state } = await readState(notesOnly ? ["members", "classes", "notes", "students"] : undefined);
+    const actor = identity(state, isOwner(user.email), user.email, user.name);
+    if (contactId !== undefined) return reply(c, { contacts: studentContacts(state, actor, contactId) });
+    const view = scope(state, actor);
+    if (notesOnly) {
+      if (!view.data) throw new Denied("Acesso restrito.", 403);
+      const versions = (rows: Row[]) => rows.map((row) => [row.id, row.version]);
+      return reply(c, {
+        role: view.role,
+        notes: view.data.notes,
+        classes: versions(view.data.classes),
+        students: versions(view.data.students),
+      });
+    }
+    if (view.data && c.req.query("history") !== undefined) {
+      if (actor.role !== "owner" && actor.role !== "coord") throw new Denied("Acesso restrito.", 403);
+      const logs = await db
+        .select({
+          actor: schoolHistory.actor,
+          course: schoolHistory.course,
+          detail: schoolHistory.detail,
+          created: schoolHistory.created,
+        })
+        .from(schoolHistory)
+        .orderBy(desc(schoolHistory.created))
+        .limit(300);
+      return reply(c, { logs });
+    }
+    return reply(c, view);
+  } catch (error) {
+    return failure(c, error);
+  }
+});
+
+escola.put("/", async (c) => {
+  try {
+    const user = await currentUser(c);
+    if (!user) return reply(c, { error: "Sua sessão terminou. Entre novamente." }, 401);
+    const change = (await readJson(c)) as Change | null;
+    if (!change) throw new Denied("Registro incompleto.");
+    const remove = !!change.remove;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { state, clock } = await readState();
+      const actor = identity(state, isOwner(user.email), user.email, user.name);
+      const row = validate(state, actor, change.kind, change.row, remove);
+      const prior = state[change.kind].find((item) => item.id === row.id);
+      const version = await persist({ kind: change.kind, row, remove, prior }, actor, clock);
+      if (version) return reply(c, { row: { ...row, version } });
+    }
+    return reply(c, { error: "Houve outra alteração. Tente salvar novamente." }, 409);
+  } catch (error) {
+    return failure(c, error);
+  }
+});

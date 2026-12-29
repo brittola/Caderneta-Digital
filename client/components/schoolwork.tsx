@@ -1,10 +1,10 @@
 "use client";
 import React,{useState,useRef,useEffect} from "react";
 import {CalendarDays,FileText,X,ChevronDown,Check,Plus,Pencil,Trash2,Download,School,BookOpen,AlertCircle} from "lucide-react";
-import {State,Row,Kind,school,terms,format,result,frequency,shortDate} from "./academic";
-import {certificateCheck,stages,sortedYears,defaultCertificate} from "./documents";
+import {State,Row,Kind,school,terms,format,result,frequency,shortDate} from "@caderneta/shared";
+import {certificateCheck,stages,sortedYears,defaultCertificate} from "@/lib/documents";
 
-type Context={data:State,role:string,demo:boolean,save:(kind:Kind,row:Row,remove?:boolean)=>Promise<boolean>,error:string,busy:boolean};
+type Context={data:State,role:string,save:(kind:Kind,row:Row,remove?:boolean)=>Promise<boolean>,error:string,busy:boolean};
 type DialogProps={title:string,subtitle:string,close:()=>void,children:React.ReactNode,wide?:boolean};
 function Dialog({title,subtitle,children,close,wide}:DialogProps){
  const ref=useRef<HTMLDialogElement>(null);
@@ -84,8 +84,8 @@ export function Records({ctx,student:s,close}:{ctx:Context,student:Row,close:()=
  const pdf=async()=>{
   fail("");wait(true);
   try{
-   const {makeDocument}=await import("./documents");
-   const bytes=await makeDocument({student:s,rows,issuer,file,part,demo:ctx.demo,confirmed:verified&&!issues.length});
+   const {makeDocument}=await import("@/lib/documents");
+   const bytes=await makeDocument({student:s,rows,issuer,file,part,confirmed:verified&&!issues.length});
    const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:"application/pdf"})),a=document.createElement("a");
    a.download=(part?"Ficha-"+doc:"Historico")+"-"+s.registration.replace(/[^a-z0-9_-]/ig,"_")+".pdf";a.href=url;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
   }catch(e){fail(e instanceof Error&&e.message.includes("WinAnsi")?"O PDF não aceita este caractere especial. Confira os campos do histórico. "+e.message.split("encode ").at(-1):"Não foi possível gerar o PDF. Confira os dados e tente novamente.")}finally{wait(false)}
@@ -101,7 +101,7 @@ export function Records({ctx,student:s,close}:{ctx:Context,student:Row,close:()=
   verify(false);fail("");if(!await ctx.save("years",y,true))fail("save")
  };
  const entries=edit?.kind==="years"?r.entries:[];
- const stamp=ctx.demo?"Exemplo fictício":"Conferir com a secretaria";
+ const stamp="Conferir com a secretaria";
  const warning=<Warn text={error==="save"?ctx.error||"Não foi possível salvar. Confira os campos.":error}/>;
  return <Dialog wide title={edit?labels[edit.kind]:"Histórico escolar"} subtitle={s.name+" · Matrícula "+s.registration+" · "+s.room} close={stop}>
  {!edit?<div className="ac-scroll ac-record">

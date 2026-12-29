@@ -1,7 +1,7 @@
 "use client";
 import React,{useState,useEffect,useRef} from "react";
 import {Bell,MessageCircle,Mail,X,AlertTriangle,Users,NotebookPen,Send,Inbox} from "lucide-react";
-import {Row,shortDate,school} from "./academic";
+import {Row,shortDate,school} from "@caderneta/shared";
 
 const routes=[
  ["internal","Observação interna","Visível à gestão e aos professores deste diário. Não gera alerta.",NotebookPen],
@@ -86,18 +86,17 @@ export function History({ctx,selected,query,actions,contact,empty,inbox}:{inbox:
 }
 
 type Parent={name:string,phone:string,email:string};
-export function Compose({name,subject,load,close,simulation}:{name:string,subject:string,load:()=>Promise<Parent[]>,close:()=>void,simulation:boolean}){
- const [list,set]=useState<Parent[]>([]),[index,choose]=useState(0),[error,fail]=useState(""),[ready,finish]=useState(false),[preview,show]=useState(false),[simulated,simulate]=useState("");
+export function Compose({name,subject,load,close}:{name:string,subject:string,load:()=>Promise<Parent[]>,close:()=>void}){
+ const [list,set]=useState<Parent[]>([]),[index,choose]=useState(0),[error,fail]=useState(""),[ready,finish]=useState(false),[preview,show]=useState(false);
  const [body,change]=useState("Olá! Gostaria de conversar sobre o acompanhamento de "+name+" em "+subject+". Podemos combinar um horário?\n\n"+school);
  useEffect(()=>{let active=true;load().then(v=>{if(active)set(v)}).catch(e=>{if(active)fail(e.message)}).finally(()=>{if(active)finish(true)});return()=>{active=false}},[]);
  const p=list[index],digits=(p?.phone||"").replace(/\D/g,"");
  const number=(digits.length===10||digits.length===11)&&!p?.phone?.trim().startsWith("+")?"55"+digits:digits;
  const valid=number.length>=10&&number.length<=15;
- const link=(label:string,url:string,icon:React.ReactNode)=>simulation?
- <button className="btn primary" onClick={()=>simulate("Simulação de "+label+". Nenhuma mensagem foi enviada.")}>{icon}{label}</button>:
+ const link=(label:string,url:string,icon:React.ReactNode)=>
  <a className="btn primary" href={url} target="_blank" rel="noopener noreferrer">{icon}{label}</a>;
  return <Sheet title="Comunicar aos responsáveis" close={close}><div className="ob-scroll ob-compose">
- <p className="ob-help">{simulation?"Demonstração com contatos fictícios. Nenhuma mensagem será enviada.":"O texto da observação fica na escola. O envio é manual, pelo aplicativo escolhido."}</p>
+ <p className="ob-help">O texto da observação fica na escola. O envio é manual, pelo aplicativo escolhido.</p>
  <h3>{name} · {subject}</h3>
  {!ready?<p>Consultando responsáveis…</p>:error?<p role="alert">{error}</p>:!p?<p>Nenhum responsável cadastrado. Atualize a ficha do aluno ou procure a coordenação.</p>:<>
  <label>Responsável<select value={index} disabled={preview} onChange={e=>choose(Number(e.target.value))}>{list.map((item,i)=><option key={i} value={i}>{item.name}</option>)}</select></label>
@@ -106,10 +105,9 @@ export function Compose({name,subject,load,close,simulation}:{name:string,subjec
  <label>Mensagem à família<textarea rows={5} value={body} maxLength={1200} onChange={e=>change(e.target.value)}/></label>
  <button className="btn primary" disabled={!body.trim()} onClick={()=>show(true)}>Revisar mensagem</button></>:<>
  <div className="ob-preview">{body}</div>
- <div className="ob-send"><button className="btn secondary" onClick={()=>{show(false);simulate("")}}>Editar</button>
+ <div className="ob-send"><button className="btn secondary" onClick={()=>show(false)}>Editar</button>
  {valid&&link("WhatsApp","https://wa.me/"+number+"?text="+encodeURIComponent(body),<MessageCircle size={16}/>)}
  {p.email&&link("E-mail","mailto:"+encodeURIComponent(p.email).replace("%40","@")+"?subject="+encodeURIComponent("Acompanhamento escolar · "+school)+"&body="+encodeURIComponent(body),<Mail size={16}/>)}</div>
- {simulated&&<p role="status">{simulated}</p>}
  </>}</>}
  </div></Sheet>
 }

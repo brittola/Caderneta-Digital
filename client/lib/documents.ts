@@ -1,4 +1,4 @@
-import {Row,school,shortDate,format} from "./academic";
+import {Row,school,shortDate,format} from "@caderneta/shared";
 export const stages:Record<string,string>={EF:"Ensino Fundamental",EM:"Ensino Médio",EI:"Educação Infantil",Outro:"Outra etapa"};
 export const sortedYears=(records:Row[])=>records.slice().sort((a,b)=>a.year-b.year||a.grade.localeCompare(b.grade,"pt-BR",{numeric:true}));
 export const defaultCertificate=()=>({completion:"",book:"",sheet:"",number:""});
@@ -19,8 +19,8 @@ export function certificateCheck(part:string,rows:Row[],s:Row,file:Row,issuer:Ro
  return missing
 }
 const localDay=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Recife"}).format(new Date());
-type Info={student:Row,rows:Row[],issuer:Row,file:Row,part:string,demo:boolean,confirmed:boolean};
-export async function makeDocument({student:s,rows,issuer:i,file:f,part,demo,confirmed}:Info){
+type Info={student:Row,rows:Row[],issuer:Row,file:Row,part:string,confirmed:boolean};
+export async function makeDocument({student:s,rows,issuer:i,file:f,part,confirmed}:Info){
  const {PDFDocument,StandardFonts,rgb}=await import("pdf-lib");
  const doc=await PDFDocument.create(),normal=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold);
  const brand=await fetch("/opcao-marca.jpg").then(async res=>{
@@ -32,7 +32,7 @@ export async function makeDocument({student:s,rows,issuer:i,file:f,part,demo,con
  const number=part==="EF"?"18":"19",heading=part?"Ficha "+number+"  /  "+stages[part]:"Histórico escolar completo";
  rows=sortedYears(rows.filter(r=>!part||r.stage===part));
  const preview=!!part&&(!confirmed||certificateCheck(part,rows,s,f,i).length>0);
- const stamp=demo?"DEMONSTRAÇÃO  /  SEM VALIDADE":preview?"PRÉVIA  /  SEM VALIDADE":"PARA CONFERÊNCIA E ASSINATURA";
+ const stamp=preview?"PRÉVIA  /  SEM VALIDADE":"PARA CONFERÊNCIA E ASSINATURA";
  const issued=shortDate(localDay());
  doc.setTitle(heading+" - "+s.name);doc.setAuthor(school);
  let page:ReturnType<typeof doc.addPage>,y=0,section="Histórico escolar";
@@ -58,7 +58,7 @@ export async function makeDocument({student:s,rows,issuer:i,file:f,part,demo,con
   if(brand)page.drawImage(brand,{x:left,y:H-86,width:74,height:74*brand.height/brand.width});
   text(school,x,40,15,true,accent);
   text(heading,x,64,10,true,ink);
-  text(stamp,W-left-width(stamp,8,true),45,8,true,demo||preview?red:muted);
+  text(stamp,W-left-width(stamp,8,true),45,8,true,preview?red:muted);
   page.drawRectangle({x:left,y:H-98,width:full,height:2.5,color:accent});
   page.drawRectangle({x:left,y:H-98,width:full*.24,height:2.5,color:rgb(254/255,196/255,11/255)});
   page.drawRectangle({x:left,y:H-98,width:full*.09,height:2.5,color:rgb(238/255,30/255,37/255)});
@@ -127,7 +127,7 @@ export async function makeDocument({student:s,rows,issuer:i,file:f,part,demo,con
  }
  signatures();
  const pages=doc.getPages();pages.forEach((p,j)=>{
-  page=p;rule(778);text(stamp,left,789,8,true,preview||demo?red:muted);
+  page=p;rule(778);text(stamp,left,789,8,true,preview?red:muted);
   const label=issued+"      /      "+(j+1)+" de "+pages.length;text(label,W-left-width(label,9),788,9,false,muted);
  });
  return doc.save()
